@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/ziozzang/dorang/internal/failedusage"
 )
 
 // manualConfig turns off every background loop so a test drives the meter
@@ -1343,6 +1345,7 @@ func TestCarryOverRoundTripsEveryField(t *testing.T) {
 		Errors:     3,
 		Tokens:     Tokens{Input: 11, Output: 22, CacheRead: 33, CacheWrite: 44, Reasoning: 55},
 		CostNano:   987654321,
+		Failed:     failedusage.Totals{Attempts: 4, Unmeasured: 1, Unpriced: 2, Tokens: 123, CostNano: 456},
 		LatencySum: 9 * time.Second,
 		TTFTSum:    3 * time.Second,
 		TTFTCount:  5,
@@ -1382,5 +1385,26 @@ func TestCarryOverRoundTripsEveryField(t *testing.T) {
 	}
 	if len(got) != 1 || got[0] != want[0] {
 		t.Fatalf("a torn tail lost the intact records before it: got %+v", got)
+	}
+}
+
+func TestRollupFailureDegradesUntilCarryIsWritten(t *testing.T) {
+	sink := NewMemSink()
+	m := New(manualConfig(sink))
+	defer m.Close()
+	sink.SetErrors(errors.New("rollups unavailable"), nil)
+	m.Record(sampleEvent(1)) // no trace id, so only the numeric sink can fail
+	if err := m.Flush(context.Background()); err == nil {
+		t.Fatal("expected rollup failure")
+	}
+	if degraded, reason := m.Degraded(); !degraded || reason != ReasonSinkError {
+		t.Errorf("degraded=%v reason=%v, want sink error", degraded, reason)
+	}
+	sink.SetErrors(nil, nil)
+	if err := m.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if degraded, _ := m.Degraded(); degraded || sink.Totals().Requests != 1 {
+		t.Fatal("health or counts did not recover")
 	}
 }

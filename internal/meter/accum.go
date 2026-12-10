@@ -5,6 +5,8 @@ import (
 	"sync"
 	"time"
 	"unsafe"
+
+	"github.com/ziozzang/dorang/internal/failedusage"
 )
 
 // bucketKey is the accumulator's internal key: the exported fixed-cardinality
@@ -20,6 +22,7 @@ type bucketKey struct {
 // counters is one key's accumulated numbers. It lives in a shard-owned arena,
 // never on the heap per-key, so admitting a new key allocates nothing.
 type counters struct {
+	failed   failedusage.Totals
 	requests int64
 	errors   int64
 	tokens   Tokens
@@ -60,6 +63,7 @@ func (c *counters) isZero() bool {
 }
 
 func (c *counters) add(ev *Event) {
+	c.failed.Add(ev.Failed)
 	c.requests++
 	if ev.isError() {
 		c.errors++

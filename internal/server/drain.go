@@ -218,6 +218,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 // down — which is what [Server.Serve] does with [Options.PreStopDelay].
 func (s *Server) StartDrain() { s.draining.Store(true) }
 
+// Disqualify permanently closes work admission after a confirmed node-id conflict.
+func (s *Server) Disqualify() {
+	s.disqualified.Store(true)
+	s.StartDrain()
+}
+
 // drain runs the shutdown sequence against hs.
 func (s *Server) drain(hs *http.Server, cancelInFlight context.CancelCauseFunc) error {
 	grace := s.snap.Load().shutdownGrace

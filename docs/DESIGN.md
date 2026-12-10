@@ -2329,10 +2329,12 @@ working. The rule is: a header the client **acts on** is unconditional; a header
 > Tracked in §17.1; the wiring is not taken here, and the documents that depended on it now say
 > so instead of promising it.
 
-Of dorang's own headers, only the identification and cost set is always attached:
+The default header set includes identification and cost:
 `x-dorang-request-id`, `-model`, `-upstream-model`, `-deployment`, `-cost-usd`, and
 `-replayable` when false — the last because it changes retry semantics a caller may be relying
-on, which makes it an act-on header by the same rule.
+on, which makes it an act-on header by the same rule. On a fallback, callers also receive
+`x-dorang-attempt` with the hop number (2 or greater). The provider, credential and reason
+headers require full detail.
 
 **No cost header can carry a streamed request's cost, and none pretends to.** The headers are
 written before the first frame and the request is settled after the last one, so on a stream

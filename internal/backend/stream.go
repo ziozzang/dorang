@@ -137,14 +137,16 @@ func (b *Backend) relay(x *exchange, resp *http.Response, w http.ResponseWriter)
 			To:           x.call.Model,
 			CollectUsage: true,
 		})
-		if _, err := io.Copy(sc, resp.Body); err != nil {
-			return canonical.Usage{}, fw.n, err
+		_, err := io.Copy(sc, resp.Body)
+		if err == nil {
+			err = sc.Flush()
 		}
-		if err := sc.Flush(); err != nil {
-			return canonical.Usage{}, fw.n, err
+		if err == nil {
+			err = watch.flush()
 		}
-		if err := watch.flush(); err != nil {
-			return canonical.Usage{}, fw.n, err
+		u, _ := sc.Usage()
+		if err != nil {
+			return u, fw.n, err
 		}
 		// The scanner located the model field on the first frame that carried
 		// one and compared it with From — the name dorang sent — before the
@@ -152,7 +154,6 @@ func (b *Backend) relay(x *exchange, resp *http.Response, w http.ResponseWriter)
 		// this path that rewrite is the ONLY record of what the upstream said,
 		// and it overwrites it, so the reading has to be taken here.
 		x.noteServedAgreement(sc.ModelAgreement(), sc.ServedModel)
-		u, _ := sc.Usage()
 		return u, fw.n, watch.failure(x.secrets)
 	}
 
@@ -198,6 +199,13 @@ func (b *Backend) relay(x *exchange, resp *http.Response, w http.ResponseWriter)
 				},
 			})
 			return sink.usage(), fw.n, err
+		}
+		// This entire upstream frame has been decoded, even if the first
+		// downstream write fails. Usage events are cumulative snapshots.
+		for i := range batch {
+			if batch[i].Usage != nil {
+				x.observedUsage = batch[i].Usage
+			}
 		}
 		for i := range batch {
 			switch batch[i].Type {

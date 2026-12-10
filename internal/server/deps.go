@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"time"
+
+	"github.com/ziozzang/dorang/internal/failedusage"
 )
 
 // Everything internal/server consumes is declared here, as an interface narrow
@@ -442,10 +444,11 @@ type RateLimit struct {
 // server reads them. Nothing here is a secret — provider, credential and
 // deployment are ids.
 type Result struct {
-	Provider      string
-	Credential    string
-	Deployment    string
-	UpstreamModel string
+	FailedAttempts []failedusage.Attempt
+	Provider       string
+	Credential     string
+	Deployment     string
+	UpstreamModel  string
 	// ServedModel is the model the upstream said actually answered, set ONLY
 	// when it is a different model from UpstreamModel and one this build's
 	// catalog also knows (DESIGN §17.1 rule 3). Empty is the ordinary case and

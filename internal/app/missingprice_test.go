@@ -39,7 +39,7 @@ rules:
 		go func() {
 			defer wg.Done()
 			rq := &server.Request{}
-			d.settle(st, &call{}, dec, rq, result{usage: canonical.Usage{InputTokens: 100, OutputTokens: 10}})
+			d.settle(st, &call{}, dec, &rq.Result, result{usage: canonical.Usage{InputTokens: 100, OutputTokens: 10}})
 			total.Add(rq.Result.CostNanoUSD)
 			if rq.Result.Tokens.Input != 100 || rq.Result.Tokens.Output != 10 {
 				t.Error("suppressing a warning lost token accounting")
@@ -55,14 +55,14 @@ rules:
 	}
 	other := *dec
 	other.UpstreamModel = "another-model"
-	d.settle(st, &call{}, &other, &server.Request{}, result{})
+	d.settle(st, &call{}, &other, &server.Result{}, result{})
 	if warnings.Load() != 2 {
 		t.Fatal("another model must retain its diagnostic")
 	}
 	// Reload creates a fresh generation: a previously diagnosed problem must
 	// become visible again after an operator changes pricing configuration.
 	reloaded := &dispatchState{pricing: mustPriceCatalog(t, catalog)}
-	d.settle(reloaded, &call{}, dec, &server.Request{}, result{})
+	d.settle(reloaded, &call{}, dec, &server.Result{}, result{})
 	if warnings.Load() != 3 {
 		t.Fatal("configuration reload must re-enable the diagnostic")
 	}

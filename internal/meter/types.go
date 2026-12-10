@@ -3,6 +3,8 @@ package meter
 import (
 	"cmp"
 	"time"
+
+	"github.com/ziozzang/dorang/internal/failedusage"
 )
 
 // OverflowSentinel is the value every dimension of the fold-to key carries
@@ -173,10 +175,11 @@ func (t *Tokens) add(o Tokens) {
 // recorded. Excerpt is copied into the meter's own storage on Record, so the
 // caller may reuse its buffer immediately.
 type TraceInfo struct {
-	RequestID    string
-	TraceID      string
-	SpanID       string
-	ParentSpanID string
+	FailedMetadata string
+	RequestID      string
+	TraceID        string
+	SpanID         string
+	ParentSpanID   string
 
 	// UpstreamModel is the provider-side name actually sent, which may differ
 	// from ModelGroup after aliasing (DESIGN 7.2).
@@ -218,6 +221,7 @@ type TraceInfo struct {
 // passed by value and copied into the accumulator; Record retains no pointer
 // into the caller's memory.
 type Event struct {
+	Failed failedusage.Totals
 	// Time is when the request completed. Zero means "now" and costs a clock
 	// read; supplying it is cheaper and more accurate.
 	Time time.Time
@@ -341,6 +345,7 @@ func (e *Event) isError() bool { return e.Error || e.Status >= 400 }
 // it maps onto the purpose-built materializations of DESIGN 9.4 without the
 // writer having to re-aggregate.
 type Bucket struct {
+	Failed failedusage.Totals
 	Key
 	// HourStart is the beginning of the UTC hour this bucket covers. The hour
 	// is part of the accumulator key, not derived at flush time, so a flush
@@ -380,6 +385,7 @@ type Bucket struct {
 }
 
 func (b *Bucket) addCounters(c *counters) {
+	b.Failed.Add(c.failed)
 	b.Requests += c.requests
 	b.Errors += c.errors
 	b.Tokens.add(c.tokens)
@@ -395,6 +401,7 @@ func (b *Bucket) addCounters(c *counters) {
 }
 
 func (b *Bucket) addBucket(o *Bucket) {
+	b.Failed.Add(o.Failed)
 	b.Requests += o.Requests
 	b.Errors += o.Errors
 	b.Tokens.add(o.Tokens)
@@ -413,11 +420,13 @@ func (b *Bucket) addBucket(o *Bucket) {
 // the dimensions too, so the ledger writer does not have to join against a
 // rollup to know what the request was.
 type Trace struct {
-	RequestID    string
-	TraceID      string
-	SpanID       string
-	ParentSpanID string
-	Time         time.Time
+	FailedMetadata string
+	Failed         failedusage.Totals
+	RequestID      string
+	TraceID        string
+	SpanID         string
+	ParentSpanID   string
+	Time           time.Time
 
 	APIKeyID string
 	// SecretID names WHICH of the key's secrets authenticated the request

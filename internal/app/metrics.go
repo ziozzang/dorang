@@ -10,6 +10,7 @@ import (
 	"github.com/ziozzang/dorang/internal/admin"
 	"github.com/ziozzang/dorang/internal/cluster"
 	"github.com/ziozzang/dorang/internal/config"
+	"github.com/ziozzang/dorang/internal/failedusage"
 	"github.com/ziozzang/dorang/internal/meter"
 	"github.com/ziozzang/dorang/internal/metrics"
 	"github.com/ziozzang/dorang/internal/server"
@@ -385,7 +386,7 @@ func (a *App) recordMetrics(ev *server.Event) {
 	// known until here, so they land here. All three subjects, because a team's
 	// tpm_limit is a statement about the team.
 	if a.rates != nil {
-		if n := totalTokens(r.Tokens); n > 0 {
+		if n := totalTokens(r.Tokens) + failedusage.Sum(r.FailedAttempts).Tokens; n > 0 {
 			a.rates.recordTokens(ev.KeyID, ev.UserID, ev.TeamID, n)
 		}
 	}

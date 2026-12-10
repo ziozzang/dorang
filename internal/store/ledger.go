@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/ziozzang/dorang/internal/failedusage"
 )
 
 // RequestLog is one ledger row (DESIGN 9.2). Message excerpts are deliberately
@@ -15,8 +17,9 @@ import (
 // storage and drags every ledger write down with it (R1-3). They live in
 // RequestTrace.
 type RequestLog struct {
-	ID string
-	TS time.Time
+	Failed failedusage.Totals
+	ID     string
+	TS     time.Time
 
 	APIKeyID string
 	// SecretID names WHICH of the key's secrets authenticated this request
@@ -187,7 +190,8 @@ const requestLogCols = `l.ts, l.id, l.api_key_id, l.user_id, l.team_id, l.creden
 	l.subscription_cost_nano, l.latency_ms, l.ttft_ms, l.queue_ms, l.capacity_wait_ms,
 	l.upstream_ms, l.fallback_count, l.streamed, l.trace_id, l.session_id, l.node_id,
 	l.batch_id, l.metadata, l.secret_id, l.util_multiplier_ppm, l.util_ppm,
-	l.util_source, l.notional_nano, l.notional_known, l.reported_cost_nano`
+	l.util_source, l.notional_nano, l.notional_known, l.reported_cost_nano,
+ l.failed_attempts, l.failed_unmeasured, l.failed_unpriced, l.failed_tokens, l.failed_cost_nano`
 
 const requestLogInsertCols = `ts, id, api_key_id, user_id, team_id, credential_id,
 	provider_id, deployment_id, model_group, upstream_model, endpoint,
@@ -196,7 +200,8 @@ const requestLogInsertCols = `ts, id, api_key_id, user_id, team_id, credential_i
 	subscription_cost_nano, latency_ms, ttft_ms, queue_ms, capacity_wait_ms,
 	upstream_ms, fallback_count, streamed, trace_id, session_id, node_id,
 	batch_id, metadata, secret_id, util_multiplier_ppm, util_ppm, util_source,
-	notional_nano, notional_known, reported_cost_nano`
+	notional_nano, notional_known, reported_cost_nano,
+ failed_attempts, failed_unmeasured, failed_unpriced, failed_tokens, failed_cost_nano`
 
 // requestLogInsertArity is COUNTED from the column list rather than written
 // beside it: a literal that has to be edited whenever a column is added is a
@@ -285,7 +290,8 @@ func (s *Store) insertLogChunk(ctx context.Context, tx *sql.Tx, rows []RequestLo
 			r.FallbackCount, r.Streamed, nullStr(r.TraceID), nullStr(r.SessionID),
 			nullStr(r.NodeID), nullStr(r.BatchID), r.Metadata, nullStr(r.SecretID),
 			nullZeroInt(r.UtilMultiplierPPM), nullZeroInt(r.UtilPPM), nullStr(r.UtilSource),
-			r.NotionalNano, r.NotionalKnown, nullUnless(r.ReportedCost, r.ReportedCostNano))
+			r.NotionalNano, r.NotionalKnown, nullUnless(r.ReportedCost, r.ReportedCostNano),
+			r.Failed.Attempts, r.Failed.Unmeasured, r.Failed.Unpriced, r.Failed.Tokens, r.Failed.CostNano)
 	}
 	_, err := s.txExec(ctx, tx, b.String(), args...)
 	return err
@@ -689,7 +695,8 @@ func scanRequestLog(rows *sql.Rows) (RequestLog, error) {
 		&r.TotalTokens, &r.CostNano, &r.MarginalCostNano, &r.SubscriptionCostNano,
 		&r.LatencyMS, &r.TTFTMS, &r.QueueMS, &r.CapacityWaitMS, &r.UpstreamMS,
 		&r.FallbackCount, &r.Streamed, &traceID, &sessionID, &nodeID, &batchID, &r.Metadata,
-		&secretID, &utilMul, &utilPPM, &utilSource, &r.NotionalNano, &r.NotionalKnown, &reported)
+		&secretID, &utilMul, &utilPPM, &utilSource, &r.NotionalNano, &r.NotionalKnown, &reported,
+		&r.Failed.Attempts, &r.Failed.Unmeasured, &r.Failed.Unpriced, &r.Failed.Tokens, &r.Failed.CostNano)
 	if err != nil {
 		return RequestLog{}, err
 	}

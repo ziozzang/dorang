@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/ziozzang/dorang/internal/health"
@@ -158,6 +159,12 @@ func TestMidStreamFailureReachesTheMeteringSeam(t *testing.T) {
 				t.Fatalf("the metering seam saw %d failures, want 1: the attempt was reported "+
 					"as a success and neither the meter nor internal/health can count it",
 					len(obs.seen))
+			}
+			if obs.seen[0].Usage != res.Usage {
+				t.Errorf("observer usage = %+v, result = %+v", obs.seen[0].Usage, res.Usage)
+			}
+			if tc.upstream == catalog.APIAnthropicMessages && obs.seen[0].Usage.InputTokens != 3 {
+				t.Errorf("observer lost message_start input usage: got %d, want 3", obs.seen[0].Usage.InputTokens)
 			}
 			if obs.seen[0].Code != tc.code {
 				t.Errorf("Failure.Code = %q, want %q", obs.seen[0].Code, tc.code)
@@ -647,4 +654,59 @@ func BenchmarkByteRelay(b *testing.B) {
 			_ = w.flush()
 		}
 	})
+}
+
+func TestStreamReadErrorKeepsUsage(t *testing.T) {
+	f := newFakeUpstream(t)
+	f.setHandler(func(w http.ResponseWriter, _ *http.Request) {
+		body := oaFrames(oaChunkAlpha, `{"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":2}}`)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)+100))
+		_, _ = io.WriteString(w, body)
+	})
+	p := testProvider(t, f, "openai", catalog.APIOpenAIChat)
+	c := chatCall(catalog.APIOpenAIChat)
+	c.Stream = true
+	obs := &countingObserver{}
+	res := observedBackend(obs).Do(context.Background(), target(p), c, httptest.NewRecorder())
+	if res.Err == nil || len(obs.seen) != 1 {
+		t.Fatal("expected one interrupted exchange")
+	}
+	if res.Usage.InputTokens != 7 || res.Usage.OutputTokens != 2 {
+		t.Errorf("usage after read error = %+v; want 7 input, 2 output", res.Usage)
+	}
+}
+
+type disconnectedClient struct{ *httptest.ResponseRecorder }
+
+func (disconnectedClient) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+type streamTransport func(*http.Request) (*http.Response, error)
+
+func (f streamTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestInterruptedRelayKeepsReportedUsage(t *testing.T) {
+	frame := oaFrames(`{"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":2}}`)
+	for _, tc := range []struct {
+		name   string
+		reader io.Reader
+		writer http.ResponseWriter
+	}{
+		{"deadline", io.MultiReader(strings.NewReader(frame), iotest.ErrReader(context.DeadlineExceeded)), httptest.NewRecorder()},
+		{"client disconnected", strings.NewReader(frame), disconnectedClient{httptest.NewRecorder()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := observedBackend(&countingObserver{})
+			b.client = &http.Client{Transport: streamTransport(func(_ *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(tc.reader)}, nil
+			})}
+			p := testProvider(t, newFakeUpstream(t), "openai", catalog.APIOpenAIChat)
+			c := chatCall(catalog.APIOpenAIChat)
+			c.Stream = true
+			res := b.Do(context.Background(), target(p), c, tc.writer)
+			if res.Err == nil || res.Usage.InputTokens != 7 || res.Usage.OutputTokens != 2 {
+				t.Errorf("failed=%t, input=%d, output=%d; want true, 7, 2", res.Err != nil, res.Usage.InputTokens, res.Usage.OutputTokens)
+			}
+		})
+	}
 }

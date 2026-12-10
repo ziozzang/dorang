@@ -316,6 +316,8 @@ func (m *Meter) recordTrace(ev *Event, ts time.Time) {
 		RouteTime:       ev.Trace.RouteTime,
 		CapacityWait:    ev.Trace.CapacityWait,
 		UpstreamConnect: ev.Trace.UpstreamConnect,
+		Failed:          ev.Failed,
+		FailedMetadata:  ev.Trace.FailedMetadata,
 		Tokens:          ev.Tokens,
 		CostNano:        ev.CostNano,
 		// The cost decomposition travels with the row it describes. Dropping it
@@ -520,6 +522,10 @@ func (m *Meter) Degraded() (bool, Reason) {
 		return false, ReasonNone
 	}
 	r := Reason(m.degraded.Load())
+	// Trace shipping may recover independently while rollups are still pending.
+	if r == ReasonNone && m.st.pendingBuckets.Load() > 0 {
+		return true, ReasonSinkError
+	}
 	return r != ReasonNone, r
 }
 

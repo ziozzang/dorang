@@ -364,7 +364,7 @@ var InboundRequestIDHeaders = []string{
 // stampHeaders attaches the extension headers, once, just before the status
 // line goes out.
 //
-// The always-on set is bounded to identification and cost (DESIGN §10.4).
+// The default set includes identification, cost and the hop number on fallback (DESIGN §10.4).
 // Revision 1 attached roughly thirty headers to every response, which risks
 // intermediary header-size limits and puts bytes ahead of the first streamed
 // byte — against the very latency target the headers were serving [R1-C9]. The
@@ -453,6 +453,10 @@ func (s *Server) stampHeaders(h http.Header, rq *Request, status int, costDeferr
 		}
 	}
 
+	// A fallback is visible without disclosing the provider, account or reason.
+	if r.Attempt > 1 || (rq.Detail && r.Attempt == 1) {
+		h.Set(HeaderAttempt, strconv.Itoa(r.Attempt))
+	}
 	if !rq.Detail {
 		return
 	}
@@ -463,9 +467,7 @@ func (s *Server) stampHeaders(h http.Header, rq *Request, status int, costDeferr
 	if r.Credential != "" {
 		h.Set(HeaderCredential, r.Credential)
 	}
-	if r.Attempt > 0 {
-		h.Set(HeaderAttempt, strconv.Itoa(r.Attempt))
-	}
+
 	if r.FallbackFrom != "" {
 		h.Set(HeaderFallbackFrom, r.FallbackFrom)
 	}

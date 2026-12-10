@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/ziozzang/dorang/internal/failedusage"
 )
 
 var rollupEpoch = time.Date(2026, 6, 15, 9, 30, 0, 0, time.UTC)
@@ -29,6 +31,7 @@ func TestRollupsMergeRatherThanAccumulateWrites(t *testing.T) {
 				TotalTokens:      5,
 				CostNano:         100,
 				LatencyMS:        10,
+				Failed:           failedusage.Totals{Attempts: 2, Unmeasured: 1, Tokens: 4, CostNano: 7},
 			})
 		}
 		// 500 requests inside one hour collapse to one row per materialization.
@@ -54,6 +57,7 @@ func TestRollupsMergeRatherThanAccumulateWrites(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := UsageDelta{
+			Failed:   failedusage.Totals{Attempts: 2 * n, Unmeasured: n, Tokens: 4 * n, CostNano: 7 * n},
 			Requests: n, PromptTokens: 2 * n, CompletionTokens: 3 * n,
 			TotalTokens: 5 * n, CostNano: 100 * n, LatencyMSSum: 10 * n,
 			// None of these rows carried a list rate, so all 500 count against

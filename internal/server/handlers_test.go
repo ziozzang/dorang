@@ -767,3 +767,23 @@ func TestNoHeaderInjectionFromPath(t *testing.T) {
 		t.Errorf("body %s", w.Body.String())
 	}
 }
+
+func TestFallbackAttemptVisibleWithoutDetail(t *testing.T) {
+	s := newTestServer(t, func(o *Options) {
+		o.Dispatcher = DispatchFunc(func(_ context.Context, rq *Request, w http.ResponseWriter) error {
+			rq.Result.Attempt = 2
+			rq.Result.Provider, rq.Result.Credential, rq.Result.FallbackFrom = "provider", "account", "unavailable"
+			_, err := io.WriteString(w, "answer")
+			return err
+		})
+	})
+	h := do(s, post("/v1/chat/completions", `{"model":"model-x"}`)).Header()
+	if h.Get(HeaderAttempt) != "2" {
+		t.Errorf("fallback attempt = %q, want 2", h.Get(HeaderAttempt))
+	}
+	for _, private := range []string{HeaderProvider, HeaderCredential, HeaderFallbackFrom} {
+		if h.Get(private) != "" {
+			t.Errorf("unexpected detail header %s", private)
+		}
+	}
+}

@@ -23,10 +23,13 @@ import (
 // applied. An adapter reads it and never mutates it, because a fail-back hop
 // re-prepares from the caller's original.
 type exchange struct {
-	call   *Call
-	target *Target
-	prov   *Provider
-	req    *canonical.Request
+	// Latest cumulative usage decoded on a protocol crossing. The downstream
+	// encoder need not render it (e.g. usage on Anthropic message_start).
+	observedUsage *canonical.Usage
+	call          *Call
+	target        *Target
+	prov          *Provider
+	req           *canonical.Request
 
 	// usageExtra is what the upstream reported that no counter names, left here
 	// by the decoder for the caller to pick up.

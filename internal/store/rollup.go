@@ -7,12 +7,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ziozzang/dorang/internal/failedusage"
 )
 
 // UsageDelta is the fixed-cardinality counter set a node accumulates in memory
 // before flushing (DESIGN 12.1: numeric accounting is never lost, and it is
 // merged rather than written per request).
 type UsageDelta struct {
+	Failed           failedusage.Totals
 	Requests         int64
 	Errors           int64
 	PromptTokens     int64
@@ -57,6 +60,7 @@ func (d UsageDelta) NotionalKnown() bool {
 
 // Add folds o into d.
 func (d *UsageDelta) Add(o UsageDelta) {
+	d.Failed.Add(o.Failed)
 	d.Requests += o.Requests
 	d.Errors += o.Errors
 	d.PromptTokens += o.PromptTokens
@@ -125,6 +129,7 @@ func (b RollupBatch) Len() int { return len(b.KeyHour) + len(b.ModelHour) + len(
 // draining a node's accumulators, and merging across goroutines is Merge's job.
 func (b RollupBatch) Observe(r RequestLog) {
 	d := UsageDelta{
+		Failed:           r.Failed,
 		Requests:         1,
 		PromptTokens:     r.PromptTokens,
 		CompletionTokens: r.CompletionTokens,
@@ -272,7 +277,8 @@ func sortRollupRows(rows []rollupRow) {
 
 const rollupCounters = `requests, errors, prompt_tokens, completion_tokens, cached_tokens,
 	reasoning_tokens, total_tokens, cost_nano, marginal_nano, subscription_nano,
-	notional_nano, notional_requests, notional_missing, latency_ms_sum`
+	notional_nano, notional_requests, notional_missing, latency_ms_sum,
+ failed_attempts, failed_unmeasured, failed_unpriced, failed_tokens, failed_cost_nano`
 
 // rollupArity is the number of bind variables one merged row takes: the bucket
 // key, the dimension value, every counter rollupCounters names, and updated_at.
@@ -311,7 +317,8 @@ func (s *Store) mergeRollupTable(ctx context.Context, tx *sql.Tx, table, dimCol 
 				r.d.CachedTokens, r.d.ReasoningTokens, r.d.TotalTokens,
 				r.d.CostNano, r.d.MarginalNano, r.d.SubscriptionNano,
 				r.d.NotionalNano, r.d.NotionalRequests, r.d.NotionalMissing,
-				r.d.LatencyMSSum, now)
+				r.d.LatencyMSSum,
+				r.d.Failed.Attempts, r.d.Failed.Unmeasured, r.d.Failed.Unpriced, r.d.Failed.Tokens, r.d.Failed.CostNano, now)
 		}
 		b.WriteString(`
 			ON CONFLICT (bucket_start, ` + dimCol + `) DO UPDATE SET
@@ -329,6 +336,11 @@ func (s *Store) mergeRollupTable(ctx context.Context, tx *sql.Tx, table, dimCol 
 			  notional_requests = ` + table + `.notional_requests + excluded.notional_requests,
 			  notional_missing  = ` + table + `.notional_missing  + excluded.notional_missing,
 			  latency_ms_sum    = ` + table + `.latency_ms_sum    + excluded.latency_ms_sum,
+			  failed_attempts = ` + table + `.failed_attempts + excluded.failed_attempts,
+			  failed_unmeasured = ` + table + `.failed_unmeasured + excluded.failed_unmeasured,
+			  failed_unpriced = ` + table + `.failed_unpriced + excluded.failed_unpriced,
+			  failed_tokens = ` + table + `.failed_tokens + excluded.failed_tokens,
+			  failed_cost_nano = ` + table + `.failed_cost_nano + excluded.failed_cost_nano,
 			  updated_at        = excluded.updated_at`)
 		if _, err := s.txExec(ctx, tx, b.String(), args...); err != nil {
 			return err
@@ -551,7 +563,8 @@ func (s *Store) ReadRollupRange(ctx context.Context, q RollupQuery) ([]RollupRow
 			&r.Usage.ReasoningTokens, &r.Usage.TotalTokens, &r.Usage.CostNano,
 			&r.Usage.MarginalNano, &r.Usage.SubscriptionNano,
 			&r.Usage.NotionalNano, &r.Usage.NotionalRequests, &r.Usage.NotionalMissing,
-			&r.Usage.LatencyMSSum); err != nil {
+			&r.Usage.LatencyMSSum,
+			&r.Usage.Failed.Attempts, &r.Usage.Failed.Unmeasured, &r.Usage.Failed.Unpriced, &r.Usage.Failed.Tokens, &r.Usage.Failed.CostNano); err != nil {
 			return nil, UsageDelta{}, err
 		}
 		if q.ByDay {
@@ -584,6 +597,11 @@ var sumCols = []string{
 	"COALESCE(SUM(notional_nano),0)", "COALESCE(SUM(notional_requests),0)",
 	"COALESCE(SUM(notional_missing),0)",
 	"COALESCE(SUM(latency_ms_sum),0)",
+	"COALESCE(SUM(failed_attempts),0)",
+	"COALESCE(SUM(failed_unmeasured),0)",
+	"COALESCE(SUM(failed_unpriced),0)",
+	"COALESCE(SUM(failed_tokens),0)",
+	"COALESCE(SUM(failed_cost_nano),0)",
 }
 
 func (s *Store) rollupTotal(ctx context.Context, table string, start, end int64) (UsageDelta, error) {
@@ -594,7 +612,8 @@ func (s *Store) rollupTotal(ctx context.Context, table string, start, end int64)
 		Scan(&d.Requests, &d.Errors, &d.PromptTokens, &d.CompletionTokens, &d.CachedTokens,
 			&d.ReasoningTokens, &d.TotalTokens, &d.CostNano,
 			&d.MarginalNano, &d.SubscriptionNano,
-			&d.NotionalNano, &d.NotionalRequests, &d.NotionalMissing, &d.LatencyMSSum)
+			&d.NotionalNano, &d.NotionalRequests, &d.NotionalMissing, &d.LatencyMSSum,
+			&d.Failed.Attempts, &d.Failed.Unmeasured, &d.Failed.Unpriced, &d.Failed.Tokens, &d.Failed.CostNano)
 	if err != nil && err != sql.ErrNoRows {
 		return UsageDelta{}, err
 	}
@@ -609,7 +628,8 @@ func (s *Store) readRollup(ctx context.Context, table, dimCol string, bucket int
 		Scan(&d.Requests, &d.Errors, &d.PromptTokens, &d.CompletionTokens, &d.CachedTokens,
 			&d.ReasoningTokens, &d.TotalTokens, &d.CostNano,
 			&d.MarginalNano, &d.SubscriptionNano,
-			&d.NotionalNano, &d.NotionalRequests, &d.NotionalMissing, &d.LatencyMSSum)
+			&d.NotionalNano, &d.NotionalRequests, &d.NotionalMissing, &d.LatencyMSSum,
+			&d.Failed.Attempts, &d.Failed.Unmeasured, &d.Failed.Unpriced, &d.Failed.Tokens, &d.Failed.CostNano)
 	if err == sql.ErrNoRows {
 		return UsageDelta{}, ErrNotFound
 	}

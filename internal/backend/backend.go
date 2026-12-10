@@ -28,7 +28,7 @@ import (
 // thing SGLANG.md §6.2 and DESIGN §4.3 record as undiscoverable without a
 // packet capture.
 //
-// A Failure carries identifiers and classifications only. There is no field
+// A Failure carries identifiers, classifications and measured usage. There is no field
 // here that can hold key material.
 type Observer interface {
 	UpstreamFailure(Failure)
@@ -36,6 +36,8 @@ type Observer interface {
 
 // Failure is one unsuccessful attempt, in the terms an operator debugs in.
 type Failure struct {
+	UsageKnown    bool
+	Usage         canonical.Usage
 	Provider      string
 	Credential    string
 	UpstreamModel string
@@ -343,6 +345,7 @@ type Result struct {
 	// Body. Nil on every other family and on every failed stream.
 	CompletedResponse []byte
 	Usage             canonical.Usage
+	usageObject       bool // upstream explicitly supplied a usage object on a failed crossing
 	// UsageExtra is what the upstream reported that no counter names, including
 	// what SERVER-SIDE tools cost. It is carried rather than summarised because
 	// pricing charges some of it: a web search is billed per search and an
@@ -403,6 +406,9 @@ type Result struct {
 	// "call this provider again": that decision was already made and spent.
 	Retryable bool
 }
+
+// HasUsage includes an explicitly reported zero on a partial stream.
+func (r *Result) HasUsage() bool { return r.usageObject || !r.Usage.Empty() }
 
 // Do runs one exchange against one deployment.
 //
@@ -741,6 +747,10 @@ func (b *Backend) finish(ctx context.Context, x *exchange, resp *http.Response,
 		res.FirstByteSent = sent > 0
 		res.ServedModel, res.ModelAgreement = x.served, x.agree
 		if err != nil {
+			if x.observedUsage != nil {
+				res.Usage = *x.observedUsage
+				res.usageObject = true
+			}
 			res.Err = streamError(err)
 			// Another DEPLOYMENT may be tried precisely while nothing has been
 			// written. Once a byte is out, FirstByteSent forbids the hop on its
@@ -1134,6 +1144,8 @@ func (b *Backend) report(res *Result, t Target, c *Call) {
 		return
 	}
 	b.obs.UpstreamFailure(Failure{
+		UsageKnown:      res.HasUsage(),
+		Usage:           res.Usage,
 		Provider:        t.Provider.name,
 		Credential:      t.Credential,
 		UpstreamModel:   t.UpstreamModel,

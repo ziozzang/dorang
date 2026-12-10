@@ -267,12 +267,13 @@ type Server struct {
 	// request path; that is the invariant TestSnapshotReadTakesNoLock proves.
 	mu sync.Mutex
 
-	pool     sync.Pool
-	replay   *replayBudget
-	metrics  metrics
-	inflight atomic.Int64
-	draining atomic.Bool
-	started  time.Time
+	pool         sync.Pool
+	replay       *replayBudget
+	metrics      metrics
+	inflight     atomic.Int64
+	draining     atomic.Bool
+	disqualified atomic.Bool
+	started      time.Time
 
 	idSeq  atomic.Uint64
 	idSeed uint64
@@ -597,6 +598,12 @@ func (s *Server) serve(cfg *snapshot, rw *responseWriter, rq *Request) error {
 				"this route is administrative: it needs the master credential or an admin key").
 				WithCode("admin_required")
 		}
+	}
+
+	// In-flight requests have already passed admission. Keep diagnostics
+	// available even after another process has taken this node's identity.
+	if s.disqualified.Load() && rt.Family != FamilyHealth && rt.Family != FamilyMetrics {
+		return NewError(http.StatusServiceUnavailable, TypeAPIError, "this node is out of service").WithCode("node_disqualified")
 	}
 
 	if rt.NeedsBody {
