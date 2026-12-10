@@ -45,7 +45,7 @@ func (h *settleHarness) run(t *testing.T, catalog string, now time.Time, u canon
 	}
 	d := &dispatcher{logf: func(string, ...any) {}, now: func() time.Time { return now }}
 	dec := &router.Decision{Provider: "p", UpstreamModel: "m", Credential: "cred-1"}
-	d.settle(st, &call{}, dec, h.rq, result{usage: u, total: 8 * time.Second})
+	d.settle(st, &call{}, dec, &h.rq.Result, result{usage: u, total: 8 * time.Second})
 }
 
 // ledger is the figure the ledger row carries.

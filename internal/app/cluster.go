@@ -222,19 +222,8 @@ func (a *App) joinError(err error) error {
 // internal/cluster, and then never leads again. Nothing re-checks the join, so
 // without this it would keep serving under a contested identity forever.
 //
-// Readiness is the right signal and the only one that is. The registry row says
-// what the cluster believes and nothing routes on it (see cluster.Node.Close);
-// what a load balancer polls is /health/readiness, and "this node will never
-// lead again and is still taking traffic under an id another process owns" is
-// exactly what it should be told. The process is deliberately NOT killed: it is
-// serving requests correctly, and an operator draining it is a better ending
-// than an abrupt exit mid-stream.
-//
-// [server.Server.StartDrain] is the lever, because it flips readiness and
-// touches nothing else — the listener stays open, the route table is untouched,
-// and requests in flight are served in full. What it does not give is a distinct
-// word for the state, so /health reports `draining` with the reason beside it in
-// the `cluster` object [clusterHealth] contributes.
+// Stop admitting new work when the conflict is confirmed. The listener
+// stays open for diagnostics and already-admitted requests may finish.
 func (a *App) noteConflict() {
 	if a.Node == nil {
 		return
@@ -244,11 +233,9 @@ func (a *App) noteConflict() {
 		return
 	}
 	a.logf("app: cluster: node %s has been disqualified and will never lead again; "+
-		"readiness is now false so the load balancer stops routing here. This process is "+
-		"still serving in-flight traffic under an identity another process owns — drain it "+
-		"and give every node a distinct cluster.node_id (DESIGN §13): %v", a.Node.ID(), err)
+		"new work is refused and in-flight requests may finish. Give every node a distinct cluster.node_id (DESIGN §13): %v", a.Node.ID(), err)
 	if a.Server != nil {
-		a.Server.StartDrain()
+		a.Server.Disqualify()
 	}
 }
 

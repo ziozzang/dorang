@@ -122,6 +122,6 @@ const traceOverheadBytes = 160
 func estimateTraceBytes(t *TraceInfo, excerptLen int) int64 {
 	n := traceOverheadBytes + excerptLen +
 		len(t.RequestID) + len(t.TraceID) + len(t.SpanID) + len(t.ParentSpanID) +
-		len(t.UpstreamModel) + len(t.FallbackReason) + len(t.ErrorMessage)
+		len(t.FailedMetadata) + len(t.UpstreamModel) + len(t.FallbackReason) + len(t.ErrorMessage)
 	return int64(n)
 }

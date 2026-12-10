@@ -796,6 +796,11 @@ func TestSupersededNodeReportsNotReady(t *testing.T) {
 		t.Errorf("the readiness body does not say why the node is out of rotation, so an "+
 			"operator cannot tell it from a shutdown: %s", body)
 	}
+	w := callWith(a, testMasterKey, http.MethodGet, "/v1/models", "")
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "node_disqualified") {
+		t.Errorf("new request on superseded node returned %d, want node_disqualified", w.Code)
+	}
+
 }
 
 // TestClusterJoinFailureIsFatal covers the OTHER thing joinCluster swallowed.

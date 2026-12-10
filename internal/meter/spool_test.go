@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ziozzang/dorang/internal/failedusage"
 )
 
 func mkTrace(i int) Trace {
@@ -46,6 +48,7 @@ func TestTraceCodecRoundTrip(t *testing.T) {
 		// The upstream's stated cost, and a stated zero, which is not "unstated".
 		{RequestID: "rep", ReportedCostNano: 340, ReportedCost: true, UtilSource: "observed"},
 		{RequestID: "free", ReportedCost: true},
+		{RequestID: "failed", Failed: failedusage.Totals{Attempts: 2, Unmeasured: 1, Tokens: 7, CostNano: 9000}, FailedMetadata: `{"failed_attempts":[]}`},
 	}
 	for i, want := range cases {
 		b := appendTrace(nil, &want)

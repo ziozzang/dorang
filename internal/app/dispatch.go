@@ -15,6 +15,7 @@ import (
 	"github.com/ziozzang/dorang/internal/auth"
 	"github.com/ziozzang/dorang/internal/backend"
 	"github.com/ziozzang/dorang/internal/canonical"
+	"github.com/ziozzang/dorang/internal/failedusage"
 	"github.com/ziozzang/dorang/internal/loadsignal"
 	"github.com/ziozzang/dorang/internal/luaext"
 	"github.com/ziozzang/dorang/internal/mask"
@@ -391,6 +392,10 @@ func (d *dispatcher) Dispatch(ctx context.Context, rq *server.Request, w http.Re
 			return berr
 		}
 
+		// A fallback may fail before its Accepted callback can stamp headers.
+		if dec.Attempt > 1 {
+			rq.Result.Attempt = dec.Attempt
+		}
 		res := d.attempt(ctx, st, c, dec, rq, w)
 		st.router.Report(dec, res.outcome)
 		d.observePlan(ctx, dec, res)
@@ -402,7 +407,7 @@ func (d *dispatcher) Dispatch(ctx context.Context, rq *server.Request, w http.Re
 			// client (DESIGN §10.4). A stream has already written by now, which
 			// is why its post-hoc values travel by the opt-in usage event
 			// instead.
-			d.settle(st, c, dec, rq, res)
+			d.settle(st, c, dec, &rq.Result, res)
 			// The mask's counts are folded in here, after every unmasking pass
 			// has run: counts only, and the session itself goes out of scope
 			// with the call (§10.5b rule 1).
@@ -441,16 +446,39 @@ func (d *dispatcher) Dispatch(ctx context.Context, rq *server.Request, w http.Re
 			}
 			return nil
 		}
-		// The attempt produced no answer, so it cost nothing. Refunding in full
-		// is R1-20: a request that never reached an upstream must not consume
-		// budget, and a hop that failed is such a request.
-		hold.release()
+		hold.settle(d.settleFailed(st, c, dec, &rq.Result, res))
 		lastErr = res.err
 		if res.outcome.FirstByteSent || !res.retryable {
 			return res.err
 		}
 		c.rreq.Previous = dec
 	}
+}
+
+// settleFailed accounts for the hop before the router selects another one.
+func (d *dispatcher) settleFailed(st *dispatchState, c *call, dec *router.Decision, out *server.Result, res result) int64 {
+	if !res.attempted {
+		return 0
+	}
+	failed := failedusage.Attempt{
+		Number: dec.Attempt, Provider: dec.Provider, Deployment: dec.Deployment,
+		Model: dec.UpstreamModel, UsageKnown: res.usageKnown,
+	}
+	var charge server.Result
+	if failed.UsageKnown {
+		// A later hop may succeed. Price this one with its own decision
+		// without publishing its charge as the cost of the answer.
+		d.settle(st, c, dec, &charge, res)
+		failed.Input, failed.Output = charge.Tokens.Input, charge.Tokens.Output
+		failed.CacheRead, failed.CacheWrite = charge.Tokens.CacheRead, charge.Tokens.CacheWrite
+		failed.Reasoning = charge.Tokens.Reasoning
+		if charge.Priced {
+			nano := charge.CostNanoUSD
+			failed.CostNano = &nano
+		}
+	}
+	out.FailedAttempts = append(out.FailedAttempts, failed)
+	return charge.CostNanoUSD
 }
 
 // decode turns one HTTP request into a routing question.
@@ -626,10 +654,12 @@ func tenantOf(p server.Principal) string {
 // result is one attempt's outcome, in the two shapes its two consumers need:
 // a router.Outcome for Report, and an error for the client.
 type result struct {
-	outcome   router.Outcome
-	err       error
-	retryable bool
-	usage     canonical.Usage
+	attempted  bool // the backend entered its send loop
+	usageKnown bool
+	outcome    router.Outcome
+	err        error
+	retryable  bool
+	usage      canonical.Usage
 	// usageExtra is what the upstream reported that no counter names. Pricing
 	// charges part of it: a server-side web search is billed per search and a
 	// generated image's tokens at a rate unrelated to chat tokens.
@@ -817,6 +847,8 @@ func (c *call) operation() backend.Operation {
 // need: a [router.Outcome] for Report, and an error for the client.
 func backendResult(br backend.Result) result {
 	res := result{
+		attempted:    br.Attempts > 0,
+		usageKnown:   br.HasUsage(),
 		usage:        br.Usage,
 		usageExtra:   br.UsageExtra,
 		reportedNano: br.ReportedCostNano,
@@ -956,7 +988,7 @@ func writeBody(w http.ResponseWriter, body []byte, contentType string) error {
 // make it — that it is happening, and which model actually answered — are what
 // the counter and the line carry.
 func (d *dispatcher) noteSubstitution(st *dispatchState, dec *router.Decision,
-	rq *server.Request, res result) {
+	out *server.Result, res result) {
 
 	// Empty is the ordinary case by construction: internal/backend copies the
 	// name out only when its own comparison found a substitution against a
@@ -969,7 +1001,7 @@ func (d *dispatcher) noteSubstitution(st *dispatchState, dec *router.Decision,
 		// an alias the upstream resolved for itself. Silence is correct.
 		return
 	}
-	rq.Result.ServedModel = res.servedModel
+	out.ServedModel = res.servedModel
 
 	if !d.subs.first(dec.Deployment, res.servedModel) {
 		return
@@ -994,13 +1026,13 @@ func (d *dispatcher) noteSubstitution(st *dispatchState, dec *router.Decision,
 }
 
 func (d *dispatcher) settle(st *dispatchState, c *call, dec *router.Decision,
-	rq *server.Request, res result) {
+	out *server.Result, res result) {
 
 	// Before the pricing gate, so an unpriced deployment still tells the
 	// caller what the upstream reported: the counts are the answer's, whether
 	// or not anyone has put a rate on them.
 	searches, imgIn, imgOut := toolQuantities(res.usageExtra)
-	rq.Result.Tokens = server.Usage{
+	out.Tokens = server.Usage{
 		Input:       int64(res.usage.InputTokens),
 		Output:      int64(res.usage.OutputTokens),
 		CacheRead:   int64(res.usage.CacheReadTokens),
@@ -1011,17 +1043,19 @@ func (d *dispatcher) settle(st *dispatchState, c *call, dec *router.Decision,
 		ImageInput:  imgIn,
 		ImageOutput: imgOut,
 	}
-	rq.Result.TTFTNS = res.ttft.Nanoseconds()
-	rq.Result.LatencyNS = res.total.Nanoseconds()
+	out.TTFTNS = res.ttft.Nanoseconds()
+	out.LatencyNS = res.total.Nanoseconds()
 
 	// Before the pricing gate below, and deliberately: a substitution is a fact
 	// about the ANSWER, and it is true whether or not this deployment is priced.
-	d.noteSubstitution(st, dec, rq, res)
+	if res.err == nil {
+		d.noteSubstitution(st, dec, out, res)
+	}
 
 	// What the upstream said this cost, recorded whether or not this deployment
 	// is priced and whatever its rule does with it: the ledger row carries it
 	// beside dorang's own figure so that the two can be compared.
-	rq.Result.ReportedCostNanoUSD, rq.Result.ReportedCost = res.reportedNano, res.reported
+	out.ReportedCostNanoUSD, out.ReportedCost = res.reportedNano, res.reported
 
 	// The tokens-per-minute ceiling is fed from App.recordMetrics, at the
 	// meter, because that is the one point every finished request passes and it
@@ -1120,10 +1154,10 @@ func (d *dispatcher) settle(st *dispatchState, c *call, dec *router.Decision,
 		// accumulator advanced on every request — the plan cost apportioned
 		// to rows that all report zero.
 		charged = cost.TotalNano
-		rq.Result.CostNanoUSD = charged
-		rq.Result.MarginalNanoUSD = cost.MarginalNano
-		rq.Result.SubscriptionNanoUSD = cost.SubscriptionNano
-		rq.Result.Priced = charged != 0 || cost.SubscriptionNano != 0
+		out.CostNanoUSD = charged
+		out.MarginalNanoUSD = cost.MarginalNano
+		out.SubscriptionNanoUSD = cost.SubscriptionNano
+		out.Priced = charged != 0 || cost.SubscriptionNano != 0
 	case cost.NoPrice != pricing.NoPriceNone:
 		// A rule matched and could not be applied, which is a DIFFERENT catalog
 		// error from having no rule and has a different fix: the catalog says the
@@ -1142,7 +1176,7 @@ func (d *dispatcher) settle(st *dispatchState, c *call, dec *router.Decision,
 		// taken is still there for the next row of the period.
 	default:
 		charged = cost.TotalNano
-		rq.Result.CostNanoUSD = charged
+		out.CostNanoUSD = charged
 		// The decomposition of the number on the line above, by pricing class —
 		// and it travels WITH that number rather than beside it, so a row can
 		// never report a plan share larger than the total it is part of.
@@ -1154,9 +1188,9 @@ func (d *dispatcher) settle(st *dispatchState, c *call, dec *router.Decision,
 		// separate fields, never conflated", conflated. The column, its reader
 		// in /spend/logs and its JSON name all existed; nothing wrote it.
 		//
-		rq.Result.MarginalNanoUSD = cost.MarginalNano
-		rq.Result.SubscriptionNanoUSD = cost.SubscriptionNano
-		rq.Result.Priced = true
+		out.MarginalNanoUSD = cost.MarginalNano
+		out.SubscriptionNanoUSD = cost.SubscriptionNano
+		out.Priced = true
 	}
 	if cost.UtilizationPriced {
 		// The factor and where it came from, on every priced request whose rule
@@ -1164,11 +1198,11 @@ func (d *dispatcher) settle(st *dispatchState, c *call, dec *router.Decision,
 		// multiplier only when the price moved leaves a caller unable to tell
 		// "the backend was idle" from "we never looked", which is the one
 		// distinction this whole feature turns on.
-		rq.Result.UtilizationPriced = true
-		rq.Result.UtilizationMultiplierPPM = cost.UtilizationMultiplierPPM
-		rq.Result.UtilizationCeilingPPM = cost.UtilizationCeilingPPM
-		rq.Result.UtilizationPPM = cost.UtilizationPPM
-		rq.Result.UtilizationSource = refusal.String()
+		out.UtilizationPriced = true
+		out.UtilizationMultiplierPPM = cost.UtilizationMultiplierPPM
+		out.UtilizationCeilingPPM = cost.UtilizationCeilingPPM
+		out.UtilizationPPM = cost.UtilizationPPM
+		out.UtilizationSource = refusal.String()
 		if cost.UtilizationFallback != pricing.UtilFallbackNone {
 			// At the same volume as an unpriced model, and for the same reason:
 			// a price that quietly stopped moving is a price nobody audits.
@@ -1177,12 +1211,12 @@ func (d *dispatcher) settle(st *dispatchState, c *call, dec *router.Decision,
 		}
 	}
 	if !cost.NotionalMissing {
-		rq.Result.NotionalNanoUSD = cost.NotionalNano
+		out.NotionalNanoUSD = cost.NotionalNano
 		// §8.5 rule 5: missing is reported, never zero. Without this flag the
 		// meter cannot tell a subscription with no notional_rate rule from one
 		// whose list-rate equivalent genuinely came to nothing, and the first
 		// of those makes the plan look infinitely efficient.
-		rq.Result.NotionalPriced = true
+		out.NotionalPriced = true
 	} else {
 		// The other half of the same rule, and it is recorded rather than
 		// inferred. Reaching pricing and finding no notional rule is a fact
@@ -1190,7 +1224,7 @@ func (d *dispatcher) settle(st *dispatchState, c *call, dec *router.Decision,
 		// request. Only the first makes an aggregate's notional sum an
 		// understatement, and only a flag set here can tell the two apart by
 		// the time the rollup is a row in a table.
-		rq.Result.NotionalMissing = true
+		out.NotionalMissing = true
 	}
 
 	// The same figure the ledger row took, never a second reading of the Cost.

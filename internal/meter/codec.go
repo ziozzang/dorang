@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"time"
+
+	"github.com/ziozzang/dorang/internal/failedusage"
 )
 
 // The spool's on-disk encoding. It is a private format with one job: survive a
@@ -125,7 +127,11 @@ func appendBucket(dst []byte, b *Bucket) []byte {
 	dst = binary.AppendVarint(dst, b.NotionalMissingCount)
 	dst = binary.AppendVarint(dst, int64(b.LatencySum))
 	dst = binary.AppendVarint(dst, int64(b.TTFTSum))
-	return binary.AppendVarint(dst, b.TTFTCount)
+	dst = binary.AppendVarint(dst, b.TTFTCount)
+	if b.Failed != (failedusage.Totals{}) {
+		dst = appendFailed(dst, b.Failed)
+	}
+	return dst
 }
 
 func decodeBucket(p []byte) (Bucket, error) {
@@ -181,6 +187,9 @@ func decodeBucket(p []byte) (Bucket, error) {
 	b.LatencySum = time.Duration(num())
 	b.TTFTSum = time.Duration(num())
 	b.TTFTCount = num()
+	if len(p) > 0 {
+		b.Failed = decodeFailed(num)
+	}
 	if err != nil {
 		return Bucket{}, errCorrupt
 	}
@@ -270,6 +279,10 @@ func appendTrace(dst []byte, t *Trace) []byte {
 	dst = appendStr(dst, t.UtilSource)
 	dst = appendStr(dst, t.FallbackReason)
 	dst = appendStr(dst, t.ErrorMessage)
+	if t.Failed != (failedusage.Totals{}) || t.FailedMetadata != "" {
+		dst = appendFailed(dst, t.Failed)
+		dst = appendStr(dst, t.FailedMetadata)
+	}
 	return dst
 }
 
@@ -344,5 +357,25 @@ func decodeTrace(p []byte) (Trace, error) {
 	if !str(&t.UtilSource) || !str(&t.FallbackReason) || !str(&t.ErrorMessage) {
 		return t, errCorrupt
 	}
+	if len(p) > 0 {
+		t.Failed = decodeFailed(num)
+		if err != nil || !str(&t.FailedMetadata) {
+			return Trace{}, errCorrupt
+		}
+	}
 	return t, nil
+}
+
+// Optional trailing fields preserve existing framed records. The previous
+// readers stop after the original prefix, and its on-disk layout is unchanged.
+func appendFailed(dst []byte, f failedusage.Totals) []byte {
+	dst = binary.AppendVarint(dst, f.Attempts)
+	dst = binary.AppendVarint(dst, f.Unmeasured)
+	dst = binary.AppendVarint(dst, f.Unpriced)
+	dst = binary.AppendVarint(dst, f.Tokens)
+	return binary.AppendVarint(dst, f.CostNano)
+}
+
+func decodeFailed(num func() int64) failedusage.Totals {
+	return failedusage.Totals{Attempts: num(), Unmeasured: num(), Unpriced: num(), Tokens: num(), CostNano: num()}
 }

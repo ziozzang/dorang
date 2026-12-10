@@ -72,7 +72,7 @@ rules:
 
 	for i := 0; i < 3; i++ {
 		rq := &server.Request{}
-		d.settle(st, &call{}, dec, rq, result{usage: canonical.Usage{InputTokens: 10}})
+		d.settle(st, &call{}, dec, &rq.Result, result{usage: canonical.Usage{InputTokens: 10}})
 
 		// Errorf, not Fatalf: the quota assertion below is the other half of this
 		// defect and it has to be reached even when the ledger row is already

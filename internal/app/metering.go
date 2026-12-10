@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
+	"github.com/ziozzang/dorang/internal/failedusage"
 	"github.com/ziozzang/dorang/internal/keyguard"
 	"github.com/ziozzang/dorang/internal/meter"
 	"github.com/ziozzang/dorang/internal/server"
@@ -45,7 +47,16 @@ func (a *meterAdapter) Record(ev server.Event) {
 		a.record(&ev)
 	}
 	r := &ev.Result
-	if tokens := totalTokens(r.Tokens); tokens > 0 && ev.KeyID != "" {
+	failed := failedusage.Sum(r.FailedAttempts)
+	var metadata string
+	if len(r.FailedAttempts) > 0 {
+		// This closed schema contains only strings, integers and flags.
+		b, _ := json.Marshal(struct {
+			Failed []failedusage.Attempt `json:"failed_attempts"`
+		}{r.FailedAttempts})
+		metadata = string(b)
+	}
+	if tokens := totalTokens(r.Tokens) + failed.Tokens; tokens > 0 && ev.KeyID != "" {
 		// The guard watches TOKENS, not requests: §11.6's trigger is a token
 		// rate against a token baseline, and a key that doubles its request
 		// count while halving its context has not departed from anything.
@@ -61,6 +72,7 @@ func (a *meterAdapter) Record(ev server.Event) {
 		_ = a.guard.Observe(context.Background(), ev.KeyID, tokens, a.now())
 	}
 	a.m.Record(meter.Event{
+		Failed:       failed,
 		Time:         a.now(),
 		APIKeyID:     ev.KeyID,
 		SecretID:     ev.SecretID,
@@ -104,8 +116,9 @@ func (a *meterAdapter) Record(ev server.Event) {
 		Latency:           time.Duration(ev.DurationNS),
 		TTFT:              time.Duration(r.TTFTNS),
 		Trace: meter.TraceInfo{
-			RequestID:     ev.RequestID,
-			UpstreamModel: r.UpstreamModel,
+			FailedMetadata: metadata,
+			RequestID:      ev.RequestID,
+			UpstreamModel:  r.UpstreamModel,
 			// The SAME field x-dorang-deployment is stamped from
 			// (server.stampHeaders reads r.Deployment), so the ledger row and
 			// the response header cannot disagree about which deployment served
@@ -155,6 +168,7 @@ func (s *storeSink) WriteRollups(ctx context.Context, buckets []meter.Bucket) er
 	for i := range buckets {
 		bk := &buckets[i]
 		d := store.UsageDelta{
+			Failed:           bk.Failed,
 			Requests:         bk.Requests,
 			Errors:           bk.Errors,
 			PromptTokens:     bk.Tokens.Input,
@@ -215,6 +229,8 @@ func (s *storeSink) WriteTraces(ctx context.Context, traces []meter.Trace) error
 	for i := range traces {
 		t := &traces[i]
 		logs = append(logs, store.RequestLog{
+			Failed:           t.Failed,
+			Metadata:         t.FailedMetadata,
 			ID:               t.RequestID,
 			TS:               t.Time,
 			NodeID:           s.nodeID,
